@@ -82,6 +82,10 @@ impl Default for AllowDynamic {
 /// 3. Verifying that only messages from allowed clients are received
 #[tokio::main]
 async fn main() -> Result<()> {
+    let subscriber = tracing_subscriber::FmtSubscriber::new();
+
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+
     const N_CLIENTS: u8 = 4;
     const N_ALLOWED: u8 = 3;
 
