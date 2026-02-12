@@ -68,7 +68,10 @@
                 buildInputs = [ iroh-tests ];
               }
               ''
-                ${iroh-tests}/bin/iroh-tests || exit 1
+                for i in {1..100}; do
+                  echo "Iteration $i";
+                  ${iroh-tests}/bin/iroh-tests || exit 1
+                done
 
                 mkdir -p $out
                 echo "ok!" > $out/result
