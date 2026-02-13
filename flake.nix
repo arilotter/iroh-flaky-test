@@ -68,7 +68,7 @@
                 buildInputs = [ iroh-tests ];
               }
               ''
-                for i in {1..100}; do
+                for i in {1..1000}; do
                   echo "Iteration $i";
                   ${iroh-tests}/bin/iroh-tests || exit 1
                 done
