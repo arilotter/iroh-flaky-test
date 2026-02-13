@@ -10,10 +10,10 @@ use iroh_gossip::{
     api::{Event, Message},
 };
 use rand::Rng;
-use tracing::info;
-use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
+use std::{collections::HashSet, time::Duration};
 use tokio_stream::StreamExt;
+use tracing::info;
 
 use iroh::EndpointId;
 
@@ -83,9 +83,7 @@ impl Default for AllowDynamic {
 /// 3. Verifying that only messages from allowed clients are received
 #[tokio::main]
 async fn main() -> Result<()> {
-    let subscriber = tracing_subscriber::FmtSubscriber::new();
-
-    tracing::subscriber::set_global_default(subscriber).unwrap();
+    tracing_subscriber::fmt::init();
 
     const N_CLIENTS: u8 = 4;
     const N_ALLOWED: u8 = 3;
@@ -113,6 +111,7 @@ async fn main() -> Result<()> {
                 let static_discovery = MemoryLookup::new();
                 let endpoint = Endpoint::builder()
                     .secret_key(k)
+                    .clear_address_lookup()
                     .address_lookup(static_discovery.clone())
                     .bind()
                     .await?;
@@ -169,7 +168,7 @@ async fn main() -> Result<()> {
                 // now c broadcasts, sends to b, and b drops the message because it does not have further neighbors
                 // in a very short time after, it will receive the neighbor message from a, but too late, because iroh-gossip does not forward messages received before a join
 
-                tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
                 println!("gossip connections {i} ready");
             }
             let (gossip_tx, gossip_rx) = sub.split();
@@ -192,41 +191,51 @@ async fn main() -> Result<()> {
     println!("checking for recv'd messages..");
 
     // Check received messages
-    for (i, (_, gossip_rx)) in subscriptions.iter_mut().enumerate() {
-        let mut received_messages = Vec::new();
-        while let Ok(Some(Ok(msg))) =
-            tokio::time::timeout(tokio::time::Duration::from_millis(1000), gossip_rx.next()).await
-        {
-            if let Event::Received(Message { content, .. }) = msg {
-                let message = String::from_utf8(content.to_vec())?;
+    let mut tasks = vec![];
+    for (i, (_, mut gossip_rx)) in subscriptions.into_iter().enumerate() {
+        tasks.push(tokio::spawn(async move {
+            let mut received_messages = Vec::new();
+            tokio::time::timeout(Duration::from_millis(200), async {
+                while let Some(Ok(msg)) = gossip_rx.next().await {
+                    if let Event::Received(Message { content, .. }) = msg {
+                        let message =
+                            String::from_utf8(content.to_vec()).expect("non-utf8 message");
 
-                received_messages.push(message);
-            } else if let Event::Lagged = msg {
-                panic!("lagged..");
+                        received_messages.push(message);
+                    } else if let Event::Lagged = msg {
+                        panic!("lagged..");
+                    }
+                }
+            })
+            .await
+            .ok();
+
+            // Verify that messages from non-allowed clients (i > N_ALLOWED) are not received
+            for message in &received_messages {
+                let sender_id = message
+                    .strip_prefix("Message from client ")
+                    .and_then(|n| n.parse::<u8>().ok())
+                    .expect("Invalid message format");
+
+                assert!(
+                    sender_id < N_ALLOWED,
+                    "Router {i} received message from non-allowed client {sender_id}"
+                );
             }
-        }
 
-        // Verify that messages from non-allowed clients (i > N_ALLOWED) are not received
-        for message in &received_messages {
-            let sender_id = message
-                .strip_prefix("Message from client ")
-                .and_then(|n| n.parse::<u8>().ok())
-                .expect("Invalid message format");
-
-            assert!(
-                sender_id < N_ALLOWED,
-                "Router {i} received message from non-allowed client {sender_id}"
-            );
-        }
-
-        // Verify that all messages from allowed clients are received
-        if i < N_ALLOWED as usize {
-            assert_eq!(
-                received_messages.len(),
-                N_ALLOWED as usize - 1, // -1 because we're one of them!
-                "Router {i} didn't receive all allowed messages. only saw {received_messages:?}"
-            );
-        }
+            // Verify that all messages from allowed clients are received
+            if i < N_ALLOWED as usize {
+                assert_eq!(
+                    received_messages.len(),
+                    N_ALLOWED as usize - 1, // -1 because we're one of them!
+                    "Router {i} didn't receive all allowed messages. only saw {received_messages:?}"
+                );
+                println!("Router {i} received all messages");
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.expect("panicked");
     }
 
     info!("all good!");
